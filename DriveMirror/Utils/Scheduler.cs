@@ -1,82 +1,67 @@
 using System;
 using System.Timers;
 
-public class Scheduler
+namespace DriveMirror
 {
-    private readonly ScheduleManager _scheduleManager;
-    private readonly System.Timers.Timer _timer;
-
-    public event Action OnScheduledSync;  // Event to trigger your sync
-
-    public Scheduler(ScheduleManager scheduleManager)
+    public sealed class Scheduler : IDisposable
     {
-        _scheduleManager = scheduleManager;
+        private readonly ScheduleManager _scheduleManager;
+        private readonly System.Timers.Timer _timer;
+        private readonly object _tickLock = new object();
 
-        _timer = new System.Timers.Timer(60 * 1000); // every 1 minute
-        _timer.Elapsed += TimerElapsed;
-    }
+        public event Action OnScheduledSync;
 
-    public void Start() => _timer.Start();
-    public void Stop() => _timer.Stop();
-
-    private void TimerElapsed(object sender, ElapsedEventArgs e)
-    {
-        var settings = _scheduleManager.Settings;
-        Logger.Log($"[Scheduler] Tick: Now = {DateTime.Now}, Enabled = {settings.IsEnabled}");
-
-        if (!settings.IsEnabled)
+        public Scheduler(ScheduleManager scheduleManager)
         {
-            Logger.Log("[Scheduler] Skipped - scheduling disabled.");
-            return;
+            _scheduleManager = scheduleManager;
+            _timer = new System.Timers.Timer(60 * 1000);
+            _timer.Elapsed += TimerElapsed;
         }
 
-        var now = DateTime.Now;
-        int dayIndex = (int)now.DayOfWeek;
+        public void Start() => _timer.Start();
+        public void Stop() => _timer.Stop();
+        public void Dispose() => _timer.Dispose();
 
-        if (!settings.DaysOfWeek[dayIndex])
+        private void TimerElapsed(object sender, ElapsedEventArgs e)
         {
-            Logger.Log($"[Scheduler] Skipped - {now.DayOfWeek} not selected.");
-            return;
+            lock (_tickLock)
+            {
+                var settings = _scheduleManager.Settings;
+                if (settings == null || !settings.IsEnabled)
+                    return;
+
+                var now = DateTime.Now;
+                var days = settings.DaysOfWeek;
+                if (days == null || days.Length != 7 || !days[(int)now.DayOfWeek])
+                    return;
+
+                if (Math.Abs((now.TimeOfDay - settings.ScheduledTime).TotalMinutes) > 1)
+                    return;
+
+                if (HasRunForThisSchedule(settings, now))
+                    return;
+
+                settings.LastRunDate = now.Date;
+                _scheduleManager.Save();
+                Logger.Log("[Scheduler] Triggering scheduled sync.");
+                OnScheduledSync?.Invoke();
+            }
         }
 
-        var scheduledTime = settings.ScheduledTime;
-        Logger.Log($"[Scheduler] Checking scheduled time: Now = {now.TimeOfDay}, Scheduled = {scheduledTime}");
-
-        if (Math.Abs((now.TimeOfDay - scheduledTime).TotalMinutes) > 1)
+        private bool HasRunForThisSchedule(ScheduleSettings s, DateTime now)
         {
-            Logger.Log("[Scheduler] Skipped - not the correct time.");
-            return;
-        }
-
-        if (HasRunForThisSchedule(settings, now))
-        {
-            Logger.Log("[Scheduler] Skipped - already ran today.");
-            return;
-        }
-
-        OnScheduledSync?.Invoke();
-
-        Logger.Log("[Scheduler] Scheduled sync starting.");
-        settings.LastRunDate = now.Date;
-        _scheduleManager.Save();
-
-    }
-
-    private bool HasRunForThisSchedule(ScheduleSettings settings, DateTime now)
-    {
-        var last = settings.LastRunDate;
-        switch (settings.RunFrequency)
-        {
-            case Frequency.Daily:
-                return last == now.Date;
-            case Frequency.Weekly:
-                return (now - last).TotalDays < 7 && last.DayOfWeek == now.DayOfWeek;
-            case Frequency.Biweekly:
-                return (now - last).TotalDays < 14 && last.DayOfWeek == now.DayOfWeek;
-            case Frequency.Monthly:
-                return last.Month == now.Month && last.Day == now.Day;
-            default:
+            var last = s.LastRunDate.Date;
+            if (last == DateTime.MinValue.Date)
                 return false;
+
+            return s.RunFrequency switch
+            {
+                Frequency.Daily => last == now.Date,
+                Frequency.Weekly => last == now.Date || (now.Date - last).TotalDays < 7,
+                Frequency.Biweekly => last == now.Date || (now.Date - last).TotalDays < 14,
+                Frequency.Monthly => last.Year == now.Year && last.Month == now.Month,
+                _ => false
+            };
         }
     }
 }

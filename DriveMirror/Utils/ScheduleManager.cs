@@ -1,44 +1,51 @@
-using System.Reflection;
+using System.IO;
 using System.Text.Json;
 
-public class ScheduleManager
+namespace DriveMirror
 {
-    private readonly string _filePath;
-
-    public ScheduleSettings Settings { get; private set; }
-
-    public ScheduleManager()
+    public class ScheduleManager
     {
-        // Get folder where the executable runs from:
-        var exeFolder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
-        
-        // Combine with your folder and filename:
-        var scheduleFolder = Path.Combine(exeFolder, "DriveMirrorData");
-        _filePath = Path.Combine(scheduleFolder, "schedule.json");
+        private readonly string _filePath;
+        private readonly object _ioLock = new object();
 
-        Load();
-    }
+        public ScheduleSettings Settings { get; private set; }
 
-    public void Save()
-    {
-        var directory = Path.GetDirectoryName(_filePath);
-        if (!Directory.Exists(directory))
-            Directory.CreateDirectory(directory);
-
-        var json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(_filePath, json);
-    }
-
-    public void Load()
-    {
-        if (File.Exists(_filePath))
+        public ScheduleManager()
         {
-            var json = File.ReadAllText(_filePath);
-            Settings = JsonSerializer.Deserialize<ScheduleSettings>(json);
+            _filePath = Path.Combine(AppContext.BaseDirectory, "DriveMirrorData", "schedule.json");
+            Load();
         }
-        else
+
+        public void Save()
         {
-            Settings = new ScheduleSettings();
+            lock (_ioLock)
+            {
+                var dir = Path.GetDirectoryName(_filePath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                var json = JsonSerializer.Serialize(Settings ?? new ScheduleSettings(), new JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(_filePath, json);
+            }
+        }
+
+        public void Load()
+        {
+            lock (_ioLock)
+            {
+                if (File.Exists(_filePath))
+                {
+                    var json = File.ReadAllText(_filePath);
+                    Settings = JsonSerializer.Deserialize<ScheduleSettings>(json) ?? new ScheduleSettings();
+                }
+                else
+                {
+                    Settings = new ScheduleSettings();
+                }
+
+                if (Settings.DaysOfWeek == null || Settings.DaysOfWeek.Length != 7)
+                    Settings.DaysOfWeek = new bool[7];
+            }
         }
     }
 }
